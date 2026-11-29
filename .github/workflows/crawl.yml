@@ -1,0 +1,86 @@
+name: crawl
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 */6 * * *'   # страховка, якщо ланцюжок запусків обірветься
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: crawl
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        root:
+          - Dom-i-sad
+          - Tehnika-i-elektronika
+          - Avto-moto
+          - Ukrasheniya-i-chasy
+          - Materialy-dlya-remonta
+          - Sport-i-otdykh
+          - Sad
+          - Medikamenty-meditsinskie-tovary
+          - Kantstovary-1
+          - Instrument
+          - Stroitelstvo
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ROOT: ${{ matrix.root }}
+      PROM_DB: ${{ github.workspace }}/data/${{ matrix.root }}.db
+      PROM_KEY: ${{ secrets.PROM_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Завантажити базу розділу
+        run: |
+          mkdir -p data
+          test -n "$PROM_KEY" || { echo "Немає ключа PROM_KEY"; exit 1; }
+          gh release download data --pattern "$ROOT.db.enc" --dir data --clobber || echo "Бази ще немає — починаю з нуля"
+          if [ -f "data/$ROOT.db.enc" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PROM_KEY -in "data/$ROOT.db.enc" -out "data/$ROOT.db"
+          fi
+          gh release download data --pattern "status-$ROOT.json" --dir data --clobber || true
+
+      - name: Збір
+        run: |
+          if [ -f "data/status-$ROOT.json" ] && grep -q '"finished":true' "data/status-$ROOT.json"; then
+            echo "Розділ уже пройдено повністю"; exit 0
+          fi
+          cp "data/status-$ROOT.json" data/before.json 2>/dev/null || true
+          for i in $(seq 1 12); do
+            (node crawl.mjs "$ROOT" --max-minutes 25 || echo "збирач завершився з помилкою") | tr '\r' '\n' | tail -n 3
+            node status.mjs "$ROOT" --before data/before.json > "data/status-$ROOT.json"
+            cat "data/status-$ROOT.json"
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PROM_KEY -in "data/$ROOT.db" -out "data/$ROOT.db.enc"
+            gh release upload data "data/$ROOT.db.enc" "data/status-$ROOT.json" --clobber
+            if grep -q '"finished":true' "data/status-$ROOT.json"; then break; fi
+          done
+          cat "data/status-$ROOT.json" >> "$GITHUB_STEP_SUMMARY"
+
+  next:
+    needs: crawl
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Запустити наступний прохід, якщо є що збирати і є рух
+        run: |
+          mkdir -p st && gh release download data --repo "$GITHUB_REPOSITORY" --pattern "status-*.json" --dir st --clobber || true
+          cat st/*.json 2>/dev/null || true
+          unfinished=$(grep -L '"finished":true' st/*.json 2>/dev/null | wc -l)
+          moving=$(grep -l '"progressed":true' st/*.json 2>/dev/null | xargs -r grep -L '"finished":true' | wc -l)
+          echo "не завершено: $unfinished, з них рухаються: $moving"
+          if [ "$moving" -gt 0 ]; then gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"; fi
