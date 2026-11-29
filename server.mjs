@@ -84,6 +84,10 @@ http.createServer((req, res) => {
       const seen = db.prepare(`SELECT sum(CAST(value AS INTEGER)) AS n FROM meta WHERE key LIKE 'seen:%'`).get().n ?? 0;
       return json(res, { ...s, seen, queue, cloud: cloudRepo(), lastSync, syncing });
     }
+    if (u.pathname === '/api/sync') {
+      sync(); // у фоні; стан видно в /api/stats
+      return json(res, { started: true });
+    }
     if (u.pathname === '/api/export') {
       const w = buildWhere(q);
       const order = SORTS[q.get('sort')] ?? SORTS.reviews;

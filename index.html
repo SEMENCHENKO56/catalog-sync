@@ -52,6 +52,7 @@
 <header>
   <h1>Prom: товари з відгуками</h1>
   <div id="stats">завантаження…</div>
+  <button type="button" id="syncbtn" hidden>Оновити з GitHub</button>
 </header>
 <div class="layout">
   <aside>
@@ -148,6 +149,8 @@ async function search() {
     </div>`).join('') : '<div class="empty">Нічого не знайдено. Спробуйте послабити фільтри.</div>';
 }
 
+let wasSyncing = false;
+$('syncbtn').addEventListener('click', async () => { await fetch('/api/sync'); wasSyncing = true; $('syncbtn').disabled = true; for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 3000)); await stats(); if (!wasSyncing) break; } });
 async function stats() {
   const s = await (await fetch('/api/stats')).json();
   const total = s.queue.length, left = s.queue.filter(q => q.pending > 0);
@@ -156,6 +159,10 @@ async function stats() {
   if (s.cloud) t += s.syncing ? ' Оновлюю з GitHub…' : (s.lastSync ? ` Оновлено з GitHub: ${s.lastSync}.` : '');
   else if (s.updated) t += ` Оновлено: ${s.updated}.`;
   $('stats').textContent = t;
+  $('syncbtn').hidden = !s.cloud;
+  $('syncbtn').disabled = !!s.syncing;
+  if (wasSyncing && !s.syncing) refresh(); // щойно підтягнулись нові дані — перемалювати список
+  wasSyncing = !!s.syncing;
   $('stats').title = left.map(q => `${q.root}: дійшов до ${(q.at / 100).toFixed(2)} ₴`).join('; ');
 }
 
