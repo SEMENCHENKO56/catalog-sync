@@ -28,7 +28,7 @@ async function decryptFile(src, dst, pass) {
   await pipeline(fs.createReadStream(src, { start: 16 }), decipher, fs.createWriteStream(dst));
 }
 
-export async function syncFromCloud(db, log = console.log) {
+export async function syncFromCloud(dbs, log = console.log) {
   const { repo, key } = cloudConfig();
   if (!repo || !key) return { skipped: true };
   fs.mkdirSync(CACHE, { recursive: true });
@@ -44,8 +44,13 @@ export async function syncFromCloud(db, log = console.log) {
 
   for (const a of assets.filter(x => x.name.endsWith('.db.enc'))) {
     if (state[a.name] === a.updated_at) continue;
-    const root = a.name.slice(0, -7);
-    const file = path.join(CACHE, root + '.db');
+    // "Розділ.db.enc" — база 10–500 ₴; "Розділ.500-1200.db.enc" — окрема база 500–1200 ₴
+    const stem = a.name.slice(0, -7);
+    const dot = stem.indexOf('.');
+    const root = dot < 0 ? stem : stem.slice(0, dot);
+    const db = dbs[dot < 0 ? '10-500' : stem.slice(dot + 1)];
+    if (!db) continue;
+    const file = path.join(CACHE, stem + '.db');
     try {
       const d = await fetch(a.browser_download_url, { headers: { 'User-Agent': 'prom-catalog' }, signal: AbortSignal.timeout(600000) });
       if (!d.ok) throw new Error('HTTP ' + d.status);
@@ -68,7 +73,7 @@ export async function syncFromCloud(db, log = console.log) {
       state[a.name] = a.updated_at;
       fs.writeFileSync(STATE, JSON.stringify(state, null, 1));
       merged++;
-      log(`  оновлено з GitHub: ${root} (${Math.round(a.size / 1048576)} МБ)`);
+      log(`  оновлено з GitHub: ${stem} (${Math.round(a.size / 1048576)} МБ)`);
     } catch (e) {
       log(`  ${a.name}: не вдалось оновити (${e.message}) — спробую наступного разу`);
     }

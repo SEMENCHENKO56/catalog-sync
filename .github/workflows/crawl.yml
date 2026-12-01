@@ -20,6 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        range: ['10-500', '500-1200']
         root:
           - Dom-i-sad
           - Tehnika-i-elektronika
@@ -35,39 +36,53 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       ROOT: ${{ matrix.root }}
-      PROM_DB: ${{ github.workspace }}/data/${{ matrix.root }}.db
+      RANGE: ${{ matrix.range }}
+      # База 10-500 зберігається як "<розділ>", окрема база 500-1200 — як "<розділ>.500-1200"
+      NAME: ${{ matrix.range == '10-500' && matrix.root || format('{0}.{1}', matrix.root, matrix.range) }}
       PROM_KEY: ${{ secrets.PROM_KEY }}
     steps:
+      - name: Чи розділ уже пройдено
+        id: check
+        run: |
+          mkdir -p data
+          gh release download data --repo "$GITHUB_REPOSITORY" --pattern "status-$NAME.json" --dir data --clobber || true
+          if [ -f "data/status-$NAME.json" ] && grep -q '"finished":true' "data/status-$NAME.json"; then
+            echo "Уже пройдено повністю"; echo "done=1" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.check.outputs.done != '1'
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.done != '1'
         with:
           node-version: 24
 
       - name: Завантажити базу розділу
+        if: steps.check.outputs.done != '1'
         run: |
           mkdir -p data
           test -n "$PROM_KEY" || { echo "Немає ключа PROM_KEY"; exit 1; }
-          gh release download data --pattern "$ROOT.db.enc" --dir data --clobber || echo "Бази ще немає — починаю з нуля"
-          if [ -f "data/$ROOT.db.enc" ]; then
-            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PROM_KEY -in "data/$ROOT.db.enc" -out "data/$ROOT.db"
+          gh release download data --pattern "$NAME.db.enc" --dir data --clobber || echo "Бази ще немає — починаю з нуля"
+          if [ -f "data/$NAME.db.enc" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PROM_KEY -in "data/$NAME.db.enc" -out "data/$NAME.db"
           fi
-          gh release download data --pattern "status-$ROOT.json" --dir data --clobber || true
+          gh release download data --pattern "status-$NAME.json" --dir data --clobber || true
 
       - name: Збір
+        if: steps.check.outputs.done != '1'
         run: |
-          if [ -f "data/status-$ROOT.json" ] && grep -q '"finished":true' "data/status-$ROOT.json"; then
-            echo "Розділ уже пройдено повністю"; exit 0
-          fi
-          cp "data/status-$ROOT.json" data/before.json 2>/dev/null || true
+          export PROM_DB="$GITHUB_WORKSPACE/data/$NAME.db"
+          export PROM_PRICE_FROM="${RANGE%-*}" PROM_PRICE_TO="${RANGE#*-}"
+          cp "data/status-$NAME.json" data/before.json 2>/dev/null || true
           for i in $(seq 1 12); do
             (node crawl.mjs "$ROOT" --max-minutes 25 || echo "збирач завершився з помилкою") | tr '\r' '\n' | tail -n 3
-            node status.mjs "$ROOT" --before data/before.json > "data/status-$ROOT.json"
-            cat "data/status-$ROOT.json"
-            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PROM_KEY -in "data/$ROOT.db" -out "data/$ROOT.db.enc"
-            gh release upload data "data/$ROOT.db.enc" "data/status-$ROOT.json" --clobber
-            if grep -q '"finished":true' "data/status-$ROOT.json"; then break; fi
+            node status.mjs "$ROOT" --before data/before.json > "data/status-$NAME.json"
+            cat "data/status-$NAME.json"
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PROM_KEY -in "data/$NAME.db" -out "data/$NAME.db.enc"
+            gh release upload data "data/$NAME.db.enc" "data/status-$NAME.json" --clobber
+            if grep -q '"finished":true' "data/status-$NAME.json"; then break; fi
           done
-          cat "data/status-$ROOT.json" >> "$GITHUB_STEP_SUMMARY"
+          cat "data/status-$NAME.json" >> "$GITHUB_STEP_SUMMARY"
 
   next:
     needs: crawl
@@ -76,11 +91,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Запустити наступний прохід, якщо є що збирати і є рух
+      - name: Запустити наступний прохід, якщо є що збирати
         run: |
           mkdir -p st && gh release download data --repo "$GITHUB_REPOSITORY" --pattern "status-*.json" --dir st --clobber || true
-          cat st/*.json 2>/dev/null || true
-          unfinished=$(grep -L '"finished":true' st/*.json 2>/dev/null | wc -l)
+          total=$(ls st/*.json 2>/dev/null | wc -l)
+          finished=$(grep -l '"finished":true' st/*.json 2>/dev/null | wc -l)
           moving=$(grep -l '"progressed":true' st/*.json 2>/dev/null | xargs -r grep -L '"finished":true' | wc -l)
-          echo "не завершено: $unfinished, з них рухаються: $moving"
-          if [ "$moving" -gt 0 ]; then gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"; fi
+          echo "баз: $total з 22, завершено: $finished, рухаються: $moving"
+          if [ "$moving" -gt 0 ]; then
+            gh workflow run crawl.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          fi

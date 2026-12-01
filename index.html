@@ -14,6 +14,9 @@
   header { padding:16px 20px 0; display:flex; flex-wrap:wrap; gap:6px 20px; align-items:baseline; }
   h1 { font-size:20px; margin:0; }
   #stats { color:var(--mut); font-size:13px; }
+  #bases { display:flex; gap:6px; }
+  #bases a { padding:4px 12px; border-radius:999px; border:1px solid var(--line); color:var(--fg); text-decoration:none; font-size:14px; background:var(--card); }
+  #bases a.on { background:var(--acc); color:var(--acc-fg); border-color:var(--acc); font-weight:600; }
   .layout { display:grid; grid-template-columns:280px 1fr; gap:16px; padding:16px 20px 40px; align-items:start; }
   @media (max-width: 820px) { .layout { grid-template-columns:1fr; padding:12px 16px 32px; } }
   aside { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; position:sticky; top:12px; }
@@ -50,7 +53,8 @@
 </head>
 <body>
 <header>
-  <h1>Prom: товари з відгуками</h1>
+  <h1 id="title">Prom: товари з відгуками</h1>
+  <nav id="bases" aria-label="База"></nav>
   <div id="stats">завантаження…</div>
   <button type="button" id="syncbtn" hidden>Оновити з GitHub</button>
 </header>
@@ -103,8 +107,17 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 const fmt = n => Number(n).toLocaleString('uk-UA');
 const money = n => Number(n).toLocaleString('uk-UA', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
+// Дві окремі бази; яку показувати — задає адреса (?base=500-1200) або перемикач угорі.
+const BASES = { '10-500': { title: '10–500 ₴', rmin: '4.8' }, '500-1200': { title: '500–1200 ₴', rmin: '4.7' } };
+const BASE = BASES[new URLSearchParams(location.search).get('base')] ? new URLSearchParams(location.search).get('base') : '10-500';
+document.title = `Prom ${BASES[BASE].title}: товари з відгуками`;
+$('title').textContent = `Prom: товари з відгуками, ${BASES[BASE].title}`;
+$('bases').innerHTML = Object.entries(BASES).map(([k, b]) => `<a href="/?base=${k}"${k === BASE ? ' class="on"' : ''}>${b.title}</a>`).join('');
+$('rmin').value = $('rmin').defaultValue = BASES[BASE].rmin;
+
 function params(withCats = true) {
   const p = new URLSearchParams();
+  p.set('base', BASE);
   for (const [k, v] of new FormData(f)) if (v !== '' && (withCats || !['cat1', 'cat2', 'leaf'].includes(k))) p.set(k, v);
   return p;
 }
@@ -152,7 +165,7 @@ async function search() {
 let wasSyncing = false;
 $('syncbtn').addEventListener('click', async () => { await fetch('/api/sync'); wasSyncing = true; $('syncbtn').disabled = true; for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 3000)); await stats(); if (!wasSyncing) break; } });
 async function stats() {
-  const s = await (await fetch('/api/stats')).json();
+  const s = await (await fetch('/api/stats?base=' + BASE)).json();
   const total = s.queue.length, left = s.queue.filter(q => q.pending > 0);
   let t = `У базі ${fmt(s.products)} товарів, переглянуто ${fmt(s.seen)}.`;
   if (total) t += left.length ? ` Збір триває: пройдено ${total - left.length} з ${total} розділів.` : ` Усі ${total} розділів пройдено.`;

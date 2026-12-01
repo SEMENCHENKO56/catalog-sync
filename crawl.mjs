@@ -12,8 +12,8 @@
 import { openDb } from './db.mjs';
 
 // ── Налаштування ────────────────────────────────────────────────────────────
-const PRICE_FROM = 10;        // грн
-const PRICE_TO = 500;         // грн
+const PRICE_FROM = Number(process.env.PROM_PRICE_FROM || 10);  // грн; для другої бази: PROM_PRICE_FROM=500
+const PRICE_TO = Number(process.env.PROM_PRICE_TO || 500);     // грн;                   PROM_PRICE_TO=1200
 const SAVE_MIN_RATING = 4.5;  // у базу потрапляє трохи ширше, ніж показує пошук,
 const SAVE_MIN_REVIEWS = 3;   // щоб пороги можна було міняти без нового збору
 const DELAY_MS = 700;         // пауза між запитами
