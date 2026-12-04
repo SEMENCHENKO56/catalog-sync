@@ -17,14 +17,26 @@ const BASES = {
   consumables: { file: path.join(DIR, 'prom.db'), title: 'Витратні', rmin: 4.8, onlyConsumables: true },
 };
 const DELIVERY_PER_KG = 200; // грн за кілограм
-const dbs = Object.fromEntries(Object.entries(BASES).map(([k, b]) => [k, openDb(b.file)]));
+// Одне з'єднання на файл (вкладки «10–500» і «Витратні» читають ту саму базу).
+const byFile = new Map();
+const dbs = Object.fromEntries(Object.entries(BASES).map(([k, b]) => {
+  if (!byFile.has(b.file)) {
+    const d = openDb(b.file);
+    // База читається з пам'яті, а не з диска щоразу — пошук відповідає в кілька разів швидше.
+    d.exec('PRAGMA mmap_size = 1073741824; PRAGMA cache_size = -64000;');
+    byFile.set(b.file, d);
+  }
+  return [k, byFile.get(b.file)];
+}));
 // cat_class: позначка підкатегорій (A — витратне, M — змішане, N — інше).
 // prod_extra: дані по окремому товару — приблизна вага в грамах, звідки вона (name/model) і позначка для товарів зі змішаних підкатегорій.
-for (const d of Object.values(dbs)) d.exec(`
+for (const d of byFile.values()) d.exec(`
   CREATE TABLE IF NOT EXISTS cat_class (cat_id INTEGER PRIMARY KEY, cls TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS prod_extra (id INTEGER PRIMARY KEY, weight_g REAL, weight_src TEXT, cls TEXT);`);
+  CREATE TABLE IF NOT EXISTS prod_extra (id INTEGER PRIMARY KEY, weight_g REAL, weight_src TEXT, cls TEXT);
+  CREATE TABLE IF NOT EXISTS stars (id INTEGER PRIMARY KEY, added TEXT);`); // stars: товари, які користувач позначив зірочкою
 // Товари разом із вагою, доставкою і коефіцієнтом (ціна за грам)
 const SRC = `(SELECT p.*, e.weight_g, e.weight_src, e.cls AS pcls,
+                     EXISTS (SELECT 1 FROM stars s WHERE s.id = p.id) AS starred,
                      CASE WHEN e.weight_g > 0 THEN round(p.price / e.weight_g, 2) END AS coef,
                      CASE WHEN e.weight_g > 0 THEN round(e.weight_g / 1000.0 * ${DELIVERY_PER_KG}, 2) END AS delivery
               FROM products p LEFT JOIN prod_extra e ON e.id = p.id)`;
@@ -67,6 +79,7 @@ function buildWhere(q, base) {
   if (num('kmin') !== null) add('coef >= ?', num('kmin'));
   if (num('wmax') !== null) add('weight_g <= ?', num('wmax'));
   if (q.get('wknown') === '1') where.push('weight_g > 0');
+  if (q.get('star') === '1') where.push('starred = 1');
   if (q.get('cls') === 'A') where.push(IS_CONSUMABLE);
   if (q.get('cls') === 'AM') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls IN ('A', 'M'))`);
   if (q.get('cls') === 'M') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'M')`);
@@ -96,7 +109,7 @@ http.createServer((req, res) => {
       const order = SORTS[q.get('sort')] ?? (base.onlyConsumables ? SORTS.coef : SORTS.reviews);
       const total = db.prepare(`SELECT count(*) AS n FROM ${SRC} ${w.sql}`).get(...w.args).n;
       const rows = db.prepare(`SELECT id, name, price, old_price, rating, reviews, seller, seller_pct, seller_reviews, presence, image, url, cat_path,
-                                      weight_g, weight_src, coef, delivery
+                                      weight_g, weight_src, coef, delivery, starred
                                FROM ${SRC} ${w.sql} ORDER BY ${order} LIMIT ${PER_PAGE} OFFSET ?`).all(...w.args, (page - 1) * PER_PAGE);
       return json(res, { total, page, perPage: PER_PAGE, rows });
     }
@@ -115,6 +128,13 @@ http.createServer((req, res) => {
                                        min(CASE WHEN state = 'pending' THEN lo END) AS at FROM queue GROUP BY root`).all();
       const seen = db.prepare(`SELECT sum(CAST(value AS INTEGER)) AS n FROM meta WHERE key LIKE 'seen:%'`).get().n ?? 0;
       return json(res, { ...s, seen, queue, cloud: cloudRepo(), lastSync, syncing, withWeight, consumables: !!base.onlyConsumables, base: baseKey, title: base.title, rmin: base.rmin, bases: Object.entries(BASES).map(([k, b]) => ({ key: k, title: b.title })) });
+    }
+    if (u.pathname === '/api/star') {
+      const id = Number(q.get('id'));
+      if (!Number.isInteger(id) || id <= 0) return json(res, { ok: false });
+      if (q.get('on') === '1') db.prepare("INSERT OR IGNORE INTO stars (id, added) VALUES (?, datetime('now', 'localtime'))").run(id);
+      else db.prepare('DELETE FROM stars WHERE id = ?').run(id);
+      return json(res, { ok: true, starred: q.get('on') === '1', total: db.prepare('SELECT count(*) AS n FROM stars').get().n });
     }
     if (u.pathname === '/api/sync') {
       sync(); // у фоні; стан видно в /api/stats

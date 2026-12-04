@@ -46,6 +46,14 @@
   .rate { color:var(--star); font-weight:600; }
   .rate span { color:var(--mut); font-weight:400; }
   .avail { font-size:12px; color:var(--ok); }
+  .presets { margin-bottom:14px; padding-bottom:14px; border-bottom:1px solid var(--line); }
+  .presets .row { display:flex; gap:6px; }
+  .presets select { flex:1; }
+  .presets button { padding:7px 10px; }
+  .pager { flex-wrap:wrap; }
+  .pager input { width:76px; padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:var(--card); text-align:center; }
+  .star { border:none; background:none; padding:0 4px 0 0; font-size:20px; line-height:1; cursor:pointer; color:var(--mut); vertical-align:-2px; }
+  .star.on { color:var(--star); }
   .wt { font-size:12px; color:var(--mut); }
   .wt b { color:var(--fg); }
   .wt b.good { color:var(--ok); }
@@ -63,6 +71,14 @@
 </header>
 <div class="layout">
   <aside>
+    <div class="presets">
+      <label for="preset">Збережені фільтри</label>
+      <div class="row">
+        <select id="preset"><option value="">— вибрати —</option></select>
+        <button type="button" id="presetSave" title="Зберегти поточні фільтри під назвою">Зберегти</button>
+        <button type="button" id="presetDel" title="Видалити вибраний збережений фільтр" disabled>✕</button>
+      </div>
+    </div>
     <form id="f">
       <label for="q">Назва містить</label>
       <input type="text" id="q" name="q" placeholder="наприклад: свічки">
@@ -95,9 +111,10 @@
         <div><label for="kmin">Коефіцієнт від, ₴/г</label><input type="number" id="kmin" name="kmin" min="0" step="0.1" placeholder="будь-який"></div>
         <div><label for="wmax">Вага до, г</label><input type="number" id="wmax" name="wmax" min="0" step="1" placeholder="будь-яка"></div>
       </div>
+      <label class="check"><input type="checkbox" name="star" value="1"> лише із зірочкою ★</label>
       <label class="check"><input type="checkbox" name="wknown" value="1"> лише з відомою вагою</label>
       <label class="check"><input type="checkbox" name="avail" value="1"> лише в наявності</label>
-      <div class="btns"><button class="primary" type="submit">Шукати</button><button type="button" id="reset">Скинути</button></div>
+      <div class="btns"><button class="primary" type="submit">Шукати</button><button type="button" id="resetBtn">Скинути</button></div>
     </form>
   </aside>
   <main>
@@ -115,13 +132,21 @@
       <a id="export" href="#">Завантажити в Excel (CSV)</a>
     </div>
     <div class="list" id="list"></div>
-    <div class="pager"><button id="prev">← Назад</button><span id="pageinfo"></span><button id="next">Далі →</button></div>
+    <div class="pager">
+      <button id="first" title="Перша сторінка">⏮</button>
+      <button id="prev">← Назад</button>
+      <span>стор.</span>
+      <input type="number" id="pagenum" min="1" value="1" aria-label="Номер сторінки">
+      <span id="pageinfo"></span>
+      <button id="next">Далі →</button>
+      <button id="last" title="Остання сторінка">⏭</button>
+    </div>
   </main>
 </div>
 <script>
 const $ = id => document.getElementById(id);
 const f = $('f');
-let page = 1;
+let page = 1, lastPage = 1, searchSeq = 0;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = n => Number(n).toLocaleString('uk-UA');
 const fmtW = g => g >= 1000 ? (g / 1000).toLocaleString('uk-UA', { maximumFractionDigits: 2 }) + ' кг' : g.toLocaleString('uk-UA', { maximumFractionDigits: 1 }) + ' г';
@@ -134,6 +159,7 @@ document.title = `Prom ${BASES[BASE].title}: товари з відгуками`
 $('title').textContent = `Prom: товари з відгуками, ${BASES[BASE].title}`;
 $('bases').innerHTML = Object.entries(BASES).map(([k, b]) => `<a href="/?base=${k}"${k === BASE ? ' class="on"' : ''}>${b.title}</a>`).join('');
 $('rmin').value = $('rmin').defaultValue = BASES[BASE].rmin;
+const DEFAULT_SORT = BASE === 'consumables' ? 'coef' : 'reviews';
 if (BASE === 'consumables') {
   // У вкладці «Витратні» одразу показуємо найвигідніше: ціна за грам від 2,5 ₴, за спаданням коефіцієнта
   $('kmin').value = $('kmin').defaultValue = '2.5';
@@ -167,16 +193,23 @@ async function fillCats() {
 async function search() {
   const p = params(); p.set('sort', $('sort').value); p.set('page', page);
   $('export').href = '/api/export?' + p;
+  const mine = ++searchSeq;
+  $('count').textContent = 'Шукаю…';
   const d = await (await fetch('/api/search?' + p)).json();
+  if (mine !== searchSeq) return; // уже пішов новіший запит
   $('count').textContent = 'Знайдено: ' + fmt(d.total);
   const pages = Math.max(1, Math.ceil(d.total / d.perPage));
-  $('pageinfo').textContent = `стор. ${d.page} з ${fmt(pages)}`;
-  $('prev').disabled = d.page <= 1; $('next').disabled = d.page >= pages;
+  lastPage = pages; page = d.page;
+  $('pagenum').value = d.page; $('pagenum').max = pages;
+  $('pageinfo').textContent = `з ${fmt(pages)}`;
+  $('prev').disabled = $('first').disabled = d.page <= 1;
+  $('next').disabled = $('last').disabled = d.page >= pages;
+  remember();
   $('list').innerHTML = d.rows.length ? d.rows.map(r => `
     <div class="item">
       <a href="${esc(r.url)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(r.image)}" alt=""></a>
       <div>
-        <a class="name" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)}</a>
+        <button type="button" class="star${r.starred ? ' on' : ''}" data-id="${r.id}" title="Позначити зірочкою" aria-pressed="${r.starred ? 'true' : 'false'}">${r.starred ? '★' : '☆'}</button><a class="name" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.name)}</a>
         <div class="sub">${esc(r.cat_path)}</div>
         <div class="sub">${esc(r.seller)}${r.seller_pct != null ? ` · ${r.seller_pct}% позитивних з ${fmt(r.seller_reviews)}` : ''}</div>
       </div>
@@ -210,10 +243,74 @@ async function refresh() { await fillCats(); await search(); }
 f.addEventListener('submit', e => { e.preventDefault(); page = 1; refresh(); });
 for (const id of ['cls', 'cat1', 'cat2', 'leaf']) $(id).addEventListener('change', () => { page = 1; refresh(); });
 $('sort').addEventListener('change', () => { page = 1; search(); });
-$('reset').addEventListener('click', () => { f.reset(); page = 1; refresh(); });
-$('prev').addEventListener('click', () => { page--; search(); scrollTo(0, 0); });
-$('next').addEventListener('click', () => { page++; search(); scrollTo(0, 0); });
-stats(); refresh(); setInterval(stats, 30000);
+$('resetBtn').addEventListener('click', () => { f.reset(); $('sort').value = DEFAULT_SORT; $('preset').value = ''; $('presetDel').disabled = true; page = 1; refresh(); });
+
+// ── Сторінки: назад/далі, перша/остання, перехід на будь-яку за номером ──
+const go = n => { page = Math.min(Math.max(1, n || 1), lastPage); search(); scrollTo(0, 0); };
+$('prev').addEventListener('click', () => go(page - 1));
+$('next').addEventListener('click', () => go(page + 1));
+$('first').addEventListener('click', () => go(1));
+$('last').addEventListener('click', () => go(lastPage));
+$('pagenum').addEventListener('change', () => go(Number($('pagenum').value)));
+$('pagenum').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(Number($('pagenum').value)); } });
+
+// ── Зірочки ──
+$('list').addEventListener('click', async e => {
+  const b = e.target.closest('.star');
+  if (!b) return;
+  const on = !b.classList.contains('on');
+  const r = await (await fetch(`/api/star?base=${BASE}&id=${b.dataset.id}&on=${on ? 1 : 0}`)).json();
+  if (!r.ok) return;
+  b.classList.toggle('on', on); b.textContent = on ? '★' : '☆'; b.setAttribute('aria-pressed', on);
+});
+
+// ── Збережені фільтри (окремо для кожної вкладки; зберігаються на цьому комп'ютері) ──
+const STORE = 'prom-filters-' + BASE;
+function loadStore() { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } }
+function saveStore(s) { try { localStorage.setItem(STORE, JSON.stringify(s)); } catch { /* сховище недоступне — працюємо без збереження */ } }
+function getState() {
+  const st = { sort: $('sort').value };
+  for (const el of f.elements) { if (!el.name) continue; st[el.name] = el.type === 'checkbox' ? el.checked : el.value; }
+  return st;
+}
+async function applyState(st) {
+  for (const el of f.elements) {
+    if (!el.name || ['cat1', 'cat2', 'leaf'].includes(el.name) || !(el.name in st)) continue;
+    if (el.type === 'checkbox') el.checked = !!st[el.name]; else el.value = st[el.name];
+  }
+  if (st.sort) $('sort').value = st.sort;
+  for (const k of ['cat1', 'cat2', 'leaf']) { await fillCats(); if (st[k] && [...$(k).options].some(o => o.value === st[k])) $(k).value = st[k]; else break; }
+  page = 1;
+  await refresh();
+}
+function remember() { const s = loadStore(); s.last = getState(); saveStore(s); }
+function fillPresets(selected = '') {
+  const names = Object.keys(loadStore().presets || {}).sort((a, b) => a.localeCompare(b, 'uk'));
+  $('preset').innerHTML = '<option value="">— вибрати —</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  $('preset').value = names.includes(selected) ? selected : '';
+  $('presetDel').disabled = !$('preset').value;
+}
+$('preset').addEventListener('change', () => {
+  $('presetDel').disabled = !$('preset').value;
+  const st = (loadStore().presets || {})[$('preset').value];
+  if (st) applyState(st);
+});
+$('presetSave').addEventListener('click', () => {
+  const name = (prompt('Назва для цього набору фільтрів:', $('preset').value || '') || '').trim();
+  if (!name) return;
+  const s = loadStore(); s.presets = s.presets || {}; s.presets[name] = getState(); saveStore(s);
+  fillPresets(name);
+});
+$('presetDel').addEventListener('click', () => {
+  const name = $('preset').value;
+  if (!name || !confirm(`Видалити збережений фільтр «${name}»?`)) return;
+  const s = loadStore(); delete (s.presets || {})[name]; saveStore(s);
+  fillPresets();
+});
+fillPresets();
+stats(); setInterval(stats, 30000);
+// При відкритті повертаємо фільтри, які були минулого разу
+{ const last = loadStore().last; if (last) applyState(last); else refresh(); }
 </script>
 </body>
 </html>
