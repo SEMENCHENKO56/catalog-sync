@@ -216,7 +216,7 @@ async function search() {
       <div class="nums">
         <div class="price">${money(r.price)} ₴${r.old_price ? `<span class="old">${money(r.old_price)}</span>` : ''}</div>
         <div class="rate">★ ${r.rating} <span>· ${fmt(r.reviews)} відг.</span></div>
-        ${r.weight_g ? `<div class="wt"><b class="${r.coef >= 2.5 ? 'good' : ''}">${money(r.coef)} ₴/г</b> · ${fmtW(r.weight_g)} · доставка ${money(r.delivery)} ₴</div>` : ''}
+        ${r.weight_g ? `<div class="wt"><b class="${r.coef >= 2.5 ? 'good' : ''}">${money(r.coef)} ₴/г</b> · ${r.weight_src === 'model' ? '≈ ' : ''}${fmtW(r.weight_g)} · доставка ${money(r.delivery)} ₴</div>` : ''}
         <div class="avail">${esc(r.presence)}</div>
       </div>
     </div>`).join('') : '<div class="empty">Нічого не знайдено. Спробуйте послабити фільтри.</div>';

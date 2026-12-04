@@ -40,7 +40,8 @@ const SRC = `(SELECT p.*, e.weight_g, e.weight_src, e.cls AS pcls,
                      CASE WHEN e.weight_g > 0 THEN round(p.price / e.weight_g, 2) END AS coef,
                      CASE WHEN e.weight_g > 0 THEN round(e.weight_g / 1000.0 * ${DELIVERY_PER_KG}, 2) END AS delivery
               FROM products p LEFT JOIN prod_extra e ON e.id = p.id)`;
-const IS_CONSUMABLE = `(cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'A') OR pcls = 'A')`;
+// Якщо товар оцінювала модель — вірю її позначці; інакше — позначці підкатегорії.
+const IS_CONSUMABLE = `(CASE WHEN pcls IS NOT NULL THEN pcls = 'A' ELSE cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'A') END)`;
 const PER_PAGE = 60;
 
 // Якщо збір іде на GitHub (є cloud.json) — підтягуємо свіжі бази при запуску й далі кожні 20 хвилин.
