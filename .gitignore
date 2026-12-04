@@ -9,3 +9,4 @@ cat_class.tsv
 *.db
 *.db-wal
 *.db-shm
+leaf_scores.tsv

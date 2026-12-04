@@ -54,6 +54,23 @@
   .pager input { width:76px; padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:var(--card); text-align:center; }
   .star { border:none; background:none; padding:0 4px 0 0; font-size:20px; line-height:1; cursor:pointer; color:var(--mut); vertical-align:-2px; }
   .star.on { color:var(--star); }
+  .sc { font-size:12px; color:var(--mut); }
+  .sc b { color:var(--acc); }
+  .warn { color:#b25a00; }
+  @media (prefers-color-scheme: dark) { .warn { color:#f0a860; } }
+  .legend { margin:0 0 10px; padding:10px 12px; background:var(--card); border:1px solid var(--line); border-radius:10px; font-size:13px; color:var(--mut); }
+  .legend b { color:var(--fg); }
+  #leafbox { margin-bottom:14px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 12px; }
+  #leafbox summary { cursor:pointer; font-weight:600; padding:4px 0; }
+  #leafbox .w { max-height:300px; overflow:auto; margin-top:6px; }
+  #leaftable { border-collapse:collapse; width:100%; font-size:13px; }
+  #leaftable th, #leaftable td { padding:5px 8px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  #leaftable th { position:sticky; top:0; background:var(--card); font-weight:600; }
+  #leaftable td.n, #leaftable th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  #leaftable td:first-child { white-space:normal; min-width:200px; }
+  #leaftable tbody tr { cursor:pointer; }
+  #leaftable tbody tr:hover { background:var(--bg); }
+  #leaftable tbody tr.on { background:var(--bg); font-weight:600; }
   .wt { font-size:12px; color:var(--mut); }
   .wt b { color:var(--fg); }
   .wt b.good { color:var(--ok); }
@@ -107,6 +124,16 @@
       <input type="text" id="seller" name="seller" placeholder="назва магазину">
       <label for="spct">Позитивних відгуків у продавця, % від</label>
       <input type="number" id="spct" name="spct" min="0" max="100" placeholder="будь-який">
+      <div id="calcbox" hidden>
+        <div class="pair">
+          <div><label for="smin">Бал від (0–10)</label><input type="number" id="smin" name="smin" min="0" max="10" step="1" placeholder="будь-який"></div>
+          <div><label for="customs">Митниця</label><select id="customs" name="customs"><option value="">будь-яка</option><option value="1">без дозволів</option><option value="2">без особливостей</option></select></div>
+        </div>
+        <label class="check"><input type="checkbox" name="shelf2" value="1"> зберігається без обмежень</label>
+        <label class="check"><input type="checkbox" name="ltv2" value="1"> купують регулярно</label>
+        <label class="check"><input type="checkbox" name="multi2" value="1"> беруть по кілька</label>
+        <label class="check"><input type="checkbox" id="dedupe" name="dedupe" value="1"> без дублів (один варіант товару)</label>
+      </div>
       <div class="pair">
         <div><label for="kmin">Коефіцієнт від, ₴/г</label><input type="number" id="kmin" name="kmin" min="0" step="0.1" placeholder="будь-який"></div>
         <div><label for="wmax">Вага до, г</label><input type="number" id="wmax" name="wmax" min="0" step="1" placeholder="будь-яка"></div>
@@ -118,6 +145,13 @@
     </form>
   </aside>
   <main>
+    <div id="calcinfo" hidden>
+      <p class="legend"><b>Як рахується бал.</b> Кожна підкатегорія має п'ять оцінок від 0 до 2: зберігання, митниця, повторна покупка, «беруть по кілька», націнка. Бал — їхня сума (до 10). У рядку товару вони йдуть у цьому ж порядку, напр. <b>2·2·2·2·1</b>. Оцінки експертні, а не виміряні; «митниця» — прапорець ризику, не висновок брокера.</p>
+      <details id="leafbox" open>
+        <summary>Підкатегорії за балом <span id="leafcount"></span></summary>
+        <div class="w"><table id="leaftable"><thead><tr><th>Підкатегорія</th><th class="n">Бал</th><th class="n" title="зберігання · митниця · повторна покупка · беруть по кілька · націнка">З·М·П·К·Н</th><th class="n">Товарів</th><th class="n">Сер. ₴/г</th><th>Примітка до митниці</th></tr></thead><tbody></tbody></table></div>
+      </details>
+    </div>
     <div class="bar">
       <b id="count">—</b>
       <select id="sort" aria-label="Сортування">
@@ -126,6 +160,7 @@
         <option value="price_asc">спершу дешевші</option>
         <option value="price_desc">спершу дорожчі</option>
         <option value="name">за назвою</option>
+        <option value="score">спершу з вищим балом</option>
         <option value="coef">спершу з вищим коефіцієнтом (₴ за грам)</option>
         <option value="weight">спершу легші</option>
       </select>
@@ -153,18 +188,28 @@ const fmtW = g => g >= 1000 ? (g / 1000).toLocaleString('uk-UA', { maximumFracti
 const money = n => Number(n).toLocaleString('uk-UA', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
 // Дві окремі бази; яку показувати — задає адреса (?base=500-1200) або перемикач угорі.
-const BASES = { '10-500': { title: '10–500 ₴', rmin: '4.8' }, '500-1200': { title: '500–1200 ₴', rmin: '4.7' }, consumables: { title: 'Витратні', rmin: '4.8' } };
+const BASES = { '10-500': { title: '10–500 ₴', rmin: '4.8' }, '500-1200': { title: '500–1200 ₴', rmin: '4.7' }, consumables: { title: 'Витратні', rmin: '4.8' }, calc: { title: 'Розрахунок', rmin: '4.8' } };
 const BASE = BASES[new URLSearchParams(location.search).get('base')] ? new URLSearchParams(location.search).get('base') : '10-500';
 document.title = `Prom ${BASES[BASE].title}: товари з відгуками`;
 $('title').textContent = `Prom: товари з відгуками, ${BASES[BASE].title}`;
 $('bases').innerHTML = Object.entries(BASES).map(([k, b]) => `<a href="/?base=${k}"${k === BASE ? ' class="on"' : ''}>${b.title}</a>`).join('');
 $('rmin').value = $('rmin').defaultValue = BASES[BASE].rmin;
-const DEFAULT_SORT = BASE === 'consumables' ? 'coef' : 'reviews';
+const DEFAULT_SORT = BASE === 'calc' ? 'score' : BASE === 'consumables' ? 'coef' : 'reviews';
 if (BASE === 'consumables') {
   // У вкладці «Витратні» одразу показуємо найвигідніше: ціна за грам від 2,5 ₴, за спаданням коефіцієнта
   $('kmin').value = $('kmin').defaultValue = '2.5';
   $('sort').value = 'coef';
   $('clsbox').hidden = true;
+}
+if (BASE === 'calc') {
+  // «Розрахунок»: витратні з коефіцієнтом від 2,5 ₴/г і балом підкатегорії від 8 з 10, без дублів, найвищий бал зверху
+  $('kmin').value = $('kmin').defaultValue = '2.5';
+  $('smin').value = $('smin').defaultValue = '8';
+  $('dedupe').checked = $('dedupe').defaultChecked = true;
+  $('sort').value = 'score';
+  $('clsbox').hidden = true;
+  $('calcbox').hidden = false;
+  $('calcinfo').hidden = false;
 }
 
 function params(withCats = true) {
@@ -217,6 +262,7 @@ async function search() {
         <div class="price">${money(r.price)} ₴${r.old_price ? `<span class="old">${money(r.old_price)}</span>` : ''}</div>
         <div class="rate">★ ${r.rating} <span>· ${fmt(r.reviews)} відг.</span></div>
         ${r.weight_g ? `<div class="wt"><b class="${r.coef >= 2.5 ? 'good' : ''}">${money(r.coef)} ₴/г</b> · ${r.weight_src === 'model' ? '≈ ' : ''}${fmtW(r.weight_g)} · доставка ${money(r.delivery)} ₴</div>` : ''}
+        ${r.score != null && (BASE === 'calc' || BASE === 'consumables') ? `<div class="sc" title="зберігання · митниця · повторна покупка · беруть по кілька · націнка (кожна 0–2)"><b>Бал ${r.score}/10</b> · ${r.shelf}·${r.customs}·${r.ltv}·${r.multi}·${r.markup}${r.score_note ? ` · <span class="warn">${esc(r.score_note)}</span>` : ''}</div>` : ''}
         <div class="avail">${esc(r.presence)}</div>
       </div>
     </div>`).join('') : '<div class="empty">Нічого не знайдено. Спробуйте послабити фільтри.</div>';
@@ -239,7 +285,23 @@ async function stats() {
   $('stats').title = left.map(q => `${q.root}: дійшов до ${(q.at / 100).toFixed(2)} ₴`).join('; ');
 }
 
-async function refresh() { await fillCats(); await search(); }
+let leafRows = [];
+async function loadLeafs() {
+  if (BASE !== 'calc') return;
+  const { rows } = await (await fetch('/api/leafs?' + params())).json();
+  leafRows = rows;
+  $('leafcount').textContent = `(${rows.length})`;
+  const cur = $('leaf').value;
+  $('leaftable').tBodies[0].innerHTML = rows.map((r, i) => `<tr data-i="${i}"${r.leaf === cur ? ' class="on"' : ''}><td>${esc(r.leaf)}<div class="sub">${esc(r.cat2)}</div></td><td class="n"><b>${r.score}</b></td><td class="n">${r.shelf}·${r.customs}·${r.ltv}·${r.multi}·${r.markup}</td><td class="n">${fmt(r.n)}</td><td class="n">${r.coef != null ? money(r.coef) : '—'}</td><td>${esc(r.score_note || '')}</td></tr>`).join('');
+}
+$('leaftable').addEventListener('click', e => {
+  const tr = e.target.closest('tbody tr'); if (!tr) return;
+  const r = leafRows[Number(tr.dataset.i)];
+  // повторний клік по вибраній підкатегорії знімає вибір
+  const same = $('leaf').value === r.leaf && $('cat2').value === r.cat2;
+  applyState({ ...getState(), cat1: same ? '' : r.cat1, cat2: same ? '' : r.cat2, leaf: same ? '' : r.leaf });
+});
+async function refresh() { $('count').textContent = 'Шукаю…'; await fillCats(); await Promise.all([search(), loadLeafs()]); }
 f.addEventListener('submit', e => { e.preventDefault(); page = 1; refresh(); });
 for (const id of ['cls', 'cat1', 'cat2', 'leaf']) $(id).addEventListener('change', () => { page = 1; refresh(); });
 $('sort').addEventListener('change', () => { page = 1; search(); });
@@ -274,11 +336,13 @@ function getState() {
   return st;
 }
 async function applyState(st) {
+  $('count').textContent = 'Шукаю…';
   for (const el of f.elements) {
     if (!el.name || ['cat1', 'cat2', 'leaf'].includes(el.name) || !(el.name in st)) continue;
     if (el.type === 'checkbox') el.checked = !!st[el.name]; else el.value = st[el.name];
   }
   if (st.sort) $('sort').value = st.sort;
+  for (const k of ['cat1', 'cat2', 'leaf']) $(k).value = ''; // спершу знімаємо старий вибір категорій
   for (const k of ['cat1', 'cat2', 'leaf']) { await fillCats(); if (st[k] && [...$(k).options].some(o => o.value === st[k])) $(k).value = st[k]; else break; }
   page = 1;
   await refresh();
