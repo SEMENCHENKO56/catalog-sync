@@ -13,10 +13,22 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const BASES = {
   '10-500': { file: path.join(DIR, 'prom.db'), title: '10–500 ₴', rmin: 4.8 },
   '500-1200': { file: path.join(DIR, 'prom-500-1200.db'), title: '500–1200 ₴', rmin: 4.7 },
+  // Третя вкладка — не окремий збір, а вибірка з бази 10–500: лише витратні матеріали, з вагою й коефіцієнтом.
+  consumables: { file: path.join(DIR, 'prom.db'), title: 'Витратні', rmin: 4.8, onlyConsumables: true },
 };
+const DELIVERY_PER_KG = 200; // грн за кілограм
 const dbs = Object.fromEntries(Object.entries(BASES).map(([k, b]) => [k, openDb(b.file)]));
-// Позначка підкатегорій: A — витратне, M — змішане, N — інше (заповнюється окремо, див. cat_class).
-for (const d of Object.values(dbs)) d.exec('CREATE TABLE IF NOT EXISTS cat_class (cat_id INTEGER PRIMARY KEY, cls TEXT NOT NULL)');
+// cat_class: позначка підкатегорій (A — витратне, M — змішане, N — інше).
+// prod_extra: дані по окремому товару — приблизна вага в грамах, звідки вона (name/model) і позначка для товарів зі змішаних підкатегорій.
+for (const d of Object.values(dbs)) d.exec(`
+  CREATE TABLE IF NOT EXISTS cat_class (cat_id INTEGER PRIMARY KEY, cls TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS prod_extra (id INTEGER PRIMARY KEY, weight_g REAL, weight_src TEXT, cls TEXT);`);
+// Товари разом із вагою, доставкою і коефіцієнтом (ціна за грам)
+const SRC = `(SELECT p.*, e.weight_g, e.weight_src, e.cls AS pcls,
+                     CASE WHEN e.weight_g > 0 THEN round(p.price / e.weight_g, 2) END AS coef,
+                     CASE WHEN e.weight_g > 0 THEN round(e.weight_g / 1000.0 * ${DELIVERY_PER_KG}, 2) END AS delivery
+              FROM products p LEFT JOIN prod_extra e ON e.id = p.id)`;
+const IS_CONSUMABLE = `(cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'A') OR pcls = 'A')`;
 const PER_PAGE = 60;
 
 // Якщо збір іде на GitHub (є cloud.json) — підтягуємо свіжі бази при запуску й далі кожні 20 хвилин.
@@ -36,6 +48,8 @@ const SORTS = {
   price_asc: 'price ASC, id',
   price_desc: 'price DESC, id',
   name: 'name_lc ASC, id',
+  coef: 'coef IS NULL, coef DESC, reviews DESC, id',
+  weight: 'weight_g IS NULL, weight_g ASC, id',
 };
 
 function buildWhere(q, base) {
@@ -49,7 +63,11 @@ function buildWhere(q, base) {
   if (num('spct') !== null) add('seller_pct >= ?', num('spct'));
   for (const k of ['cat1', 'cat2', 'leaf']) if (q.get(k)) add(`${k} = ?`, q.get(k));
   if (q.get('seller')) add('lower(seller) LIKE ?', '%' + q.get('seller').toLowerCase() + '%');
-  if (q.get('cls') === 'A') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'A')`);
+  if (base.onlyConsumables) where.push(IS_CONSUMABLE);
+  if (num('kmin') !== null) add('coef >= ?', num('kmin'));
+  if (num('wmax') !== null) add('weight_g <= ?', num('wmax'));
+  if (q.get('wknown') === '1') where.push('weight_g > 0');
+  if (q.get('cls') === 'A') where.push(IS_CONSUMABLE);
   if (q.get('cls') === 'AM') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls IN ('A', 'M'))`);
   if (q.get('cls') === 'M') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'M')`);
   if (q.get('avail') === '1') where.push(`presence IN ('В наявності', 'Готово до відправки')`);
@@ -75,26 +93,28 @@ http.createServer((req, res) => {
     if (u.pathname === '/api/search') {
       const w = buildWhere(q, base);
       const page = Math.max(1, Number(q.get('page')) || 1);
-      const order = SORTS[q.get('sort')] ?? SORTS.reviews;
-      const total = db.prepare(`SELECT count(*) AS n FROM products ${w.sql}`).get(...w.args).n;
-      const rows = db.prepare(`SELECT id, name, price, old_price, rating, reviews, seller, seller_pct, seller_reviews, presence, image, url, cat_path
-                               FROM products ${w.sql} ORDER BY ${order} LIMIT ${PER_PAGE} OFFSET ?`).all(...w.args, (page - 1) * PER_PAGE);
+      const order = SORTS[q.get('sort')] ?? (base.onlyConsumables ? SORTS.coef : SORTS.reviews);
+      const total = db.prepare(`SELECT count(*) AS n FROM ${SRC} ${w.sql}`).get(...w.args).n;
+      const rows = db.prepare(`SELECT id, name, price, old_price, rating, reviews, seller, seller_pct, seller_reviews, presence, image, url, cat_path,
+                                      weight_g, weight_src, coef, delivery
+                               FROM ${SRC} ${w.sql} ORDER BY ${order} LIMIT ${PER_PAGE} OFFSET ?`).all(...w.args, (page - 1) * PER_PAGE);
       return json(res, { total, page, perPage: PER_PAGE, rows });
     }
     if (u.pathname === '/api/cats') {
       // Наступний рівень категорій з урахуванням решти фільтрів
       const level = q.get('cat2') ? 'leaf' : q.get('cat1') ? 'cat2' : 'cat1';
       const w = buildWhere(q, base);
-      const rows = db.prepare(`SELECT ${level} AS name, count(*) AS n FROM products ${w.sql ? w.sql + ' AND' : 'WHERE'} ${level} IS NOT NULL
+      const rows = db.prepare(`SELECT ${level} AS name, count(*) AS n FROM ${SRC} ${w.sql ? w.sql + ' AND' : 'WHERE'} ${level} IS NOT NULL
                                GROUP BY ${level} ORDER BY n DESC`).all(...w.args);
       return json(res, { level, rows });
     }
     if (u.pathname === '/api/stats') {
-      const s = db.prepare('SELECT count(*) AS products, max(updated_at) AS updated FROM products').get();
+      const s = db.prepare(`SELECT count(*) AS products, max(updated_at) AS updated FROM ${SRC} ${base.onlyConsumables ? 'WHERE ' + IS_CONSUMABLE : ''}`).get();
+      const withWeight = db.prepare(`SELECT count(*) AS n FROM ${SRC} WHERE weight_g > 0 ${base.onlyConsumables ? 'AND ' + IS_CONSUMABLE : ''}`).get().n;
       const queue = db.prepare(`SELECT root, sum(state = 'pending') AS pending, sum(state = 'done') AS done,
                                        min(CASE WHEN state = 'pending' THEN lo END) AS at FROM queue GROUP BY root`).all();
       const seen = db.prepare(`SELECT sum(CAST(value AS INTEGER)) AS n FROM meta WHERE key LIKE 'seen:%'`).get().n ?? 0;
-      return json(res, { ...s, seen, queue, cloud: cloudRepo(), lastSync, syncing, base: baseKey, title: base.title, rmin: base.rmin, bases: Object.entries(BASES).map(([k, b]) => ({ key: k, title: b.title })) });
+      return json(res, { ...s, seen, queue, cloud: cloudRepo(), lastSync, syncing, withWeight, consumables: !!base.onlyConsumables, base: baseKey, title: base.title, rmin: base.rmin, bases: Object.entries(BASES).map(([k, b]) => ({ key: k, title: b.title })) });
     }
     if (u.pathname === '/api/sync') {
       sync(); // у фоні; стан видно в /api/stats
@@ -102,11 +122,11 @@ http.createServer((req, res) => {
     }
     if (u.pathname === '/api/export') {
       const w = buildWhere(q, base);
-      const order = SORTS[q.get('sort')] ?? SORTS.reviews;
-      const rows = db.prepare(`SELECT name, price, rating, reviews, seller, seller_pct, presence, cat_path, url
-                               FROM products ${w.sql} ORDER BY ${order} LIMIT 200000`).all(...w.args);
+      const order = SORTS[q.get('sort')] ?? (base.onlyConsumables ? SORTS.coef : SORTS.reviews);
+      const rows = db.prepare(`SELECT name, price, weight_g, delivery, coef, rating, reviews, seller, seller_pct, presence, cat_path, url
+                               FROM ${SRC} ${w.sql} ORDER BY ${order} LIMIT 200000`).all(...w.args);
       const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-      const csv = ['Назва;Ціна, грн;Оцінка;Відгуків;Продавець;Позитивних у продавця, %;Наявність;Категорія;Посилання']
+      const csv = ['Назва;Ціна, грн;Вага, г;Доставка, грн;Коефіцієнт (грн/г);Оцінка;Відгуків;Продавець;Позитивних у продавця, %;Наявність;Категорія;Посилання']
         .concat(rows.map(r => Object.values(r).map(cell).join(';'))).join('\r\n');
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="prom-${baseKey}.csv"` });
       return res.end('﻿' + csv);

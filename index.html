@@ -46,6 +46,9 @@
   .rate { color:var(--star); font-weight:600; }
   .rate span { color:var(--mut); font-weight:400; }
   .avail { font-size:12px; color:var(--ok); }
+  .wt { font-size:12px; color:var(--mut); }
+  .wt b { color:var(--fg); }
+  .wt b.good { color:var(--ok); }
   .pager { display:flex; gap:10px; align-items:center; justify-content:center; margin-top:16px; }
   .empty { padding:40px 16px; text-align:center; color:var(--mut); background:var(--card); border:1px dashed var(--line); border-radius:10px; }
   @media (max-width: 520px) { .item { grid-template-columns:56px 1fr; } .item img { width:56px; height:56px; } .nums { grid-column:1 / -1; text-align:left; display:flex; gap:14px; align-items:baseline; } }
@@ -63,6 +66,7 @@
     <form id="f">
       <label for="q">Назва містить</label>
       <input type="text" id="q" name="q" placeholder="наприклад: свічки">
+      <div id="clsbox">
       <label for="cls">Тип товару</label>
       <select id="cls" name="cls">
         <option value="">усі</option>
@@ -70,6 +74,7 @@
         <option value="AM">витратні + змішані підкатегорії</option>
         <option value="M">лише змішані підкатегорії</option>
       </select>
+      </div>
       <label for="cat1">Розділ</label>
       <select id="cat1" name="cat1"><option value="">усі</option></select>
       <label for="cat2">Категорія</label>
@@ -86,6 +91,11 @@
       <input type="text" id="seller" name="seller" placeholder="назва магазину">
       <label for="spct">Позитивних відгуків у продавця, % від</label>
       <input type="number" id="spct" name="spct" min="0" max="100" placeholder="будь-який">
+      <div class="pair">
+        <div><label for="kmin">Коефіцієнт від, ₴/г</label><input type="number" id="kmin" name="kmin" min="0" step="0.1" placeholder="будь-який"></div>
+        <div><label for="wmax">Вага до, г</label><input type="number" id="wmax" name="wmax" min="0" step="1" placeholder="будь-яка"></div>
+      </div>
+      <label class="check"><input type="checkbox" name="wknown" value="1"> лише з відомою вагою</label>
       <label class="check"><input type="checkbox" name="avail" value="1"> лише в наявності</label>
       <div class="btns"><button class="primary" type="submit">Шукати</button><button type="button" id="reset">Скинути</button></div>
     </form>
@@ -99,6 +109,8 @@
         <option value="price_asc">спершу дешевші</option>
         <option value="price_desc">спершу дорожчі</option>
         <option value="name">за назвою</option>
+        <option value="coef">спершу з вищим коефіцієнтом (₴ за грам)</option>
+        <option value="weight">спершу легші</option>
       </select>
       <a id="export" href="#">Завантажити в Excel (CSV)</a>
     </div>
@@ -112,15 +124,22 @@ const f = $('f');
 let page = 1;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = n => Number(n).toLocaleString('uk-UA');
+const fmtW = g => g >= 1000 ? (g / 1000).toLocaleString('uk-UA', { maximumFractionDigits: 2 }) + ' кг' : g.toLocaleString('uk-UA', { maximumFractionDigits: 1 }) + ' г';
 const money = n => Number(n).toLocaleString('uk-UA', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
 // Дві окремі бази; яку показувати — задає адреса (?base=500-1200) або перемикач угорі.
-const BASES = { '10-500': { title: '10–500 ₴', rmin: '4.8' }, '500-1200': { title: '500–1200 ₴', rmin: '4.7' } };
+const BASES = { '10-500': { title: '10–500 ₴', rmin: '4.8' }, '500-1200': { title: '500–1200 ₴', rmin: '4.7' }, consumables: { title: 'Витратні', rmin: '4.8' } };
 const BASE = BASES[new URLSearchParams(location.search).get('base')] ? new URLSearchParams(location.search).get('base') : '10-500';
 document.title = `Prom ${BASES[BASE].title}: товари з відгуками`;
 $('title').textContent = `Prom: товари з відгуками, ${BASES[BASE].title}`;
 $('bases').innerHTML = Object.entries(BASES).map(([k, b]) => `<a href="/?base=${k}"${k === BASE ? ' class="on"' : ''}>${b.title}</a>`).join('');
 $('rmin').value = $('rmin').defaultValue = BASES[BASE].rmin;
+if (BASE === 'consumables') {
+  // У вкладці «Витратні» одразу показуємо найвигідніше: ціна за грам від 2,5 ₴, за спаданням коефіцієнта
+  $('kmin').value = $('kmin').defaultValue = '2.5';
+  $('sort').value = 'coef';
+  $('clsbox').hidden = true;
+}
 
 function params(withCats = true) {
   const p = new URLSearchParams();
@@ -164,6 +183,7 @@ async function search() {
       <div class="nums">
         <div class="price">${money(r.price)} ₴${r.old_price ? `<span class="old">${money(r.old_price)}</span>` : ''}</div>
         <div class="rate">★ ${r.rating} <span>· ${fmt(r.reviews)} відг.</span></div>
+        ${r.weight_g ? `<div class="wt"><b class="${r.coef >= 2.5 ? 'good' : ''}">${money(r.coef)} ₴/г</b> · ${fmtW(r.weight_g)} · доставка ${money(r.delivery)} ₴</div>` : ''}
         <div class="avail">${esc(r.presence)}</div>
       </div>
     </div>`).join('') : '<div class="empty">Нічого не знайдено. Спробуйте послабити фільтри.</div>';
