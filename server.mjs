@@ -15,6 +15,8 @@ const BASES = {
   '500-1200': { file: path.join(DIR, 'prom-500-1200.db'), title: '500–1200 ₴', rmin: 4.7 },
 };
 const dbs = Object.fromEntries(Object.entries(BASES).map(([k, b]) => [k, openDb(b.file)]));
+// Позначка підкатегорій: A — витратне, M — змішане, N — інше (заповнюється окремо, див. cat_class).
+for (const d of Object.values(dbs)) d.exec('CREATE TABLE IF NOT EXISTS cat_class (cat_id INTEGER PRIMARY KEY, cls TEXT NOT NULL)');
 const PER_PAGE = 60;
 
 // Якщо збір іде на GitHub (є cloud.json) — підтягуємо свіжі бази при запуску й далі кожні 20 хвилин.
@@ -47,6 +49,9 @@ function buildWhere(q, base) {
   if (num('spct') !== null) add('seller_pct >= ?', num('spct'));
   for (const k of ['cat1', 'cat2', 'leaf']) if (q.get(k)) add(`${k} = ?`, q.get(k));
   if (q.get('seller')) add('lower(seller) LIKE ?', '%' + q.get('seller').toLowerCase() + '%');
+  if (q.get('cls') === 'A') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'A')`);
+  if (q.get('cls') === 'AM') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls IN ('A', 'M'))`);
+  if (q.get('cls') === 'M') where.push(`cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'M')`);
   if (q.get('avail') === '1') where.push(`presence IN ('В наявності', 'Готово до відправки')`);
   for (const word of (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)) add('name_lc LIKE ?', '%' + word + '%');
   return { sql: where.length ? 'WHERE ' + where.join(' AND ') : '', args };

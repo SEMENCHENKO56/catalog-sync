@@ -63,6 +63,13 @@
     <form id="f">
       <label for="q">Назва містить</label>
       <input type="text" id="q" name="q" placeholder="наприклад: свічки">
+      <label for="cls">Тип товару</label>
+      <select id="cls" name="cls">
+        <option value="">усі</option>
+        <option value="A">витратні матеріали</option>
+        <option value="AM">витратні + змішані підкатегорії</option>
+        <option value="M">лише змішані підкатегорії</option>
+      </select>
       <label for="cat1">Розділ</label>
       <select id="cat1" name="cat1"><option value="">усі</option></select>
       <label for="cat2">Категорія</label>
@@ -181,7 +188,7 @@ async function stats() {
 
 async function refresh() { await fillCats(); await search(); }
 f.addEventListener('submit', e => { e.preventDefault(); page = 1; refresh(); });
-for (const id of ['cat1', 'cat2', 'leaf']) $(id).addEventListener('change', () => { page = 1; refresh(); });
+for (const id of ['cls', 'cat1', 'cat2', 'leaf']) $(id).addEventListener('change', () => { page = 1; refresh(); });
 $('sort').addEventListener('change', () => { page = 1; search(); });
 $('reset').addEventListener('click', () => { f.reset(); page = 1; refresh(); });
 $('prev').addEventListener('click', () => { page--; search(); scrollTo(0, 0); });

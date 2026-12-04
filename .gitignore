@@ -5,3 +5,7 @@ cloud.json
 data/
 *.cmd
 *.vbs
+cat_class.tsv
+*.db
+*.db-wal
+*.db-shm
