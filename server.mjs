@@ -36,15 +36,21 @@ for (const d of byFile.values()) d.exec(`
   CREATE TABLE IF NOT EXISTS cat_class (cat_id INTEGER PRIMARY KEY, cls TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS prod_extra (id INTEGER PRIMARY KEY, weight_g REAL, weight_src TEXT, cls TEXT);
   CREATE TABLE IF NOT EXISTS stars (id INTEGER PRIMARY KEY, added TEXT);
-  CREATE TABLE IF NOT EXISTS leaf_score (cat_id INTEGER PRIMARY KEY, shelf INTEGER, customs INTEGER, ltv INTEGER, multi INTEGER, markup INTEGER, note TEXT);`); // stars: товари, які користувач позначив зірочкою
+  CREATE TABLE IF NOT EXISTS leaf_score (cat_id INTEGER PRIMARY KEY, shelf INTEGER, customs INTEGER, ltv INTEGER, multi INTEGER, markup INTEGER, note TEXT);
+  CREATE TABLE IF NOT EXISTS prod_facts (id INTEGER PRIMARY KEY, orders INTEGER, min_order_sum REAL, ws_price REAL, ws_qty INTEGER, wholesale TEXT,
+    manufacturer TEXT, country TEXT, weight_attr TEXT, seller_orders TEXT, op_sample INTEGER, op_last TEXT, op_repeat INTEGER, op_multi INTEGER,
+    gone INTEGER NOT NULL DEFAULT 0, fetched_at TEXT);`); // prod_facts: дозібрані з картки товару факти (facts.mjs) // stars: товари, які користувач позначив зірочкою
 // Товари разом із вагою, доставкою і коефіцієнтом (ціна за грам)
 const SRC = `(SELECT p.*, e.weight_g, e.weight_src, e.cls AS pcls,
                      EXISTS (SELECT 1 FROM stars s WHERE s.id = p.id) AS starred,
                      CASE WHEN e.weight_g > 0 THEN round(p.price / e.weight_g, 2) END AS coef,
                      CASE WHEN e.weight_g > 0 THEN round(e.weight_g / 1000.0 * ${DELIVERY_PER_KG}, 2) END AS delivery,
                      ls.shelf, ls.customs, ls.ltv, ls.multi, ls.markup, ls.note AS score_note,
-                     ls.shelf + ls.customs + ls.ltv + ls.multi + ls.markup AS score
-              FROM products p LEFT JOIN prod_extra e ON e.id = p.id LEFT JOIN leaf_score ls ON ls.cat_id = p.cat_id)`;
+                     ls.shelf + ls.customs + ls.ltv + ls.multi + ls.markup AS score,
+                     f.orders, f.min_order_sum, f.ws_price, f.ws_qty, f.manufacturer, f.country, f.seller_orders,
+                     f.op_repeat, f.op_multi, f.gone, round(f.orders * p.price) AS turnover
+              FROM products p LEFT JOIN prod_extra e ON e.id = p.id LEFT JOIN leaf_score ls ON ls.cat_id = p.cat_id
+                   LEFT JOIN prod_facts f ON f.id = p.id)`;
 // Якщо товар оцінювала модель — вірю її позначці; інакше — позначці підкатегорії.
 const IS_CONSUMABLE = `(CASE WHEN pcls IS NOT NULL THEN pcls = 'A' ELSE cat_id IN (SELECT cat_id FROM cat_class WHERE cls = 'A') END)`;
 const PER_PAGE = 60;
@@ -69,6 +75,8 @@ const SORTS = {
   coef: 'coef IS NULL, coef DESC, reviews DESC, id',
   weight: 'weight_g IS NULL, weight_g ASC, id',
   score: 'score IS NULL, score DESC, reviews DESC, coef DESC, id',
+  orders: 'orders IS NULL, orders DESC, reviews DESC, id',
+  turnover: 'turnover IS NULL, turnover DESC, reviews DESC, id',
 };
 
 function buildWhere(q, base) {
@@ -83,7 +91,10 @@ function buildWhere(q, base) {
   for (const k of ['cat1', 'cat2', 'leaf']) if (q.get(k)) add(`${k} = ?`, q.get(k));
   if (q.get('seller')) add('lower(seller) LIKE ?', '%' + q.get('seller').toLowerCase() + '%');
   if (base.onlyConsumables) where.push(IS_CONSUMABLE);
-  if (base.scored) where.push('score IS NOT NULL');
+  if (base.scored) where.push('score IS NOT NULL', 'coalesce(gone, 0) = 0'); // зниклі з Prom товари в розрахунку не показуємо
+  if (num('omin') !== null) add('orders >= ?', num('omin'));
+  if (q.get('ws') === '1') where.push('ws_price IS NOT NULL');
+  if (q.get('country')) add('country LIKE ?', '%' + q.get('country') + '%');
   if (num('smin') !== null) add('score >= ?', num('smin'));
   if (num('customs') !== null) add('customs >= ?', num('customs'));
   if (q.get('shelf2') === '1') where.push('shelf = 2');
@@ -105,7 +116,7 @@ function buildWhere(q, base) {
 // кількістю відгуків (у варіантів вона спільна) і початком назви.
 function fromClause(q, w) {
   if (q.get('dedupe') !== '1') return `${SRC} ${w.sql}`;
-  return `(SELECT *, row_number() OVER (PARTITION BY seller_id, cat_id, reviews, substr(name_lc, 1, 18) ORDER BY coef DESC, id) AS rn
+  return `(SELECT *, row_number() OVER (PARTITION BY seller_id, cat_id, reviews, substr(name_lc, 1, 18) ORDER BY orders DESC, coef DESC, id) AS rn
            FROM ${SRC} ${w.sql}) WHERE rn = 1`;
 }
 const defaultSort = base => SORTS[base.scored ? 'score' : base.onlyConsumables ? 'coef' : 'reviews'];
@@ -132,7 +143,8 @@ http.createServer((req, res) => {
       const from = fromClause(q, w);
       const total = db.prepare(`SELECT count(*) AS n FROM ${from}`).get(...w.args).n;
       const rows = db.prepare(`SELECT id, name, price, old_price, rating, reviews, seller, seller_pct, seller_reviews, presence, image, url, cat_path,
-                                      weight_g, weight_src, coef, delivery, starred, score, shelf, customs, ltv, multi, markup, score_note
+                                      weight_g, weight_src, coef, delivery, starred, score, shelf, customs, ltv, multi, markup, score_note,
+                                      orders, min_order_sum, ws_price, ws_qty, manufacturer, country, seller_orders, op_repeat, op_multi, turnover
                                FROM ${from} ORDER BY ${order} LIMIT ${PER_PAGE} OFFSET ?`).all(...w.args, (page - 1) * PER_PAGE);
       return json(res, { total, page, perPage: PER_PAGE, rows });
     }
@@ -149,7 +161,7 @@ http.createServer((req, res) => {
       const q2 = new URLSearchParams(q); for (const k of ['cat1', 'cat2', 'leaf']) q2.delete(k);
       const w = buildWhere(q2, base);
       const rows = db.prepare(`SELECT cat1, cat2, leaf, score, shelf, customs, ltv, multi, markup, score_note, count(*) AS n,
-                                      round(avg(coef), 1) AS coef, sum(reviews) AS reviews
+                                      round(avg(coef), 1) AS coef, sum(reviews) AS reviews, sum(orders) AS orders, sum(orders IS NOT NULL) AS known
                                FROM ${fromClause(q2, w)} ${q2.get('dedupe') === '1' ? 'AND' : (w.sql ? 'AND' : 'WHERE')} score IS NOT NULL
                                GROUP BY cat_id ORDER BY score DESC, n DESC LIMIT 400`).all(...w.args);
       return json(res, { rows });
@@ -160,7 +172,8 @@ http.createServer((req, res) => {
       const queue = db.prepare(`SELECT root, sum(state = 'pending') AS pending, sum(state = 'done') AS done,
                                        min(CASE WHEN state = 'pending' THEN lo END) AS at FROM queue GROUP BY root`).all();
       const seen = db.prepare(`SELECT sum(CAST(value AS INTEGER)) AS n FROM meta WHERE key LIKE 'seen:%'`).get().n ?? 0;
-      return json(res, { ...s, seen, queue, cloud: cloudRepo(), lastSync, syncing, withWeight, consumables: !!base.onlyConsumables, base: baseKey, title: base.title, rmin: base.rmin, bases: Object.entries(BASES).map(([k, b]) => ({ key: k, title: b.title })) });
+      const facts = db.prepare('SELECT count(*) AS n FROM prod_facts').get().n;
+      return json(res, { ...s, seen, queue, facts, cloud: cloudRepo(), lastSync, syncing, withWeight, consumables: !!base.onlyConsumables, base: baseKey, title: base.title, rmin: base.rmin, bases: Object.entries(BASES).map(([k, b]) => ({ key: k, title: b.title })) });
     }
     if (u.pathname === '/api/star') {
       const id = Number(q.get('id'));
@@ -176,10 +189,10 @@ http.createServer((req, res) => {
     if (u.pathname === '/api/export') {
       const w = buildWhere(q, base);
       const order = SORTS[q.get('sort')] ?? defaultSort(base);
-      const rows = db.prepare(`SELECT name, price, weight_g, delivery, coef, score, shelf, customs, ltv, multi, markup, score_note, rating, reviews, seller, seller_pct, presence, cat_path, url
+      const rows = db.prepare(`SELECT name, price, weight_g, delivery, coef, score, shelf, customs, ltv, multi, markup, score_note, orders, turnover, ws_price, ws_qty, min_order_sum, country, manufacturer, rating, reviews, seller, seller_pct, presence, cat_path, url
                                FROM ${fromClause(q, w)} ORDER BY ${order} LIMIT 200000`).all(...w.args);
       const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-      const csv = ['Назва;Ціна, грн;Вага, г;Доставка, грн;Коефіцієнт (грн/г);Бал (0-10);Зберігання;Митниця;Повторна покупка;Беруть по кілька;Націнка;Примітка до митниці;Оцінка;Відгуків;Продавець;Позитивних у продавця, %;Наявність;Категорія;Посилання']
+      const csv = ['Назва;Ціна, грн;Вага, г;Доставка, грн;Коефіцієнт (грн/г);Бал (0-10);Зберігання;Митниця;Повторна покупка;Беруть по кілька;Націнка;Примітка до митниці;Замовлень;Виторг (замовлення × ціна), грн;Оптова ціна, грн;Опт від, шт;Мін. сума замовлення, грн;Країна;Виробник;Оцінка;Відгуків;Продавець;Позитивних у продавця, %;Наявність;Категорія;Посилання']
         .concat(rows.map(r => Object.values(r).map(cell).join(';'))).join('\r\n');
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="prom-${baseKey}.csv"` });
       return res.end('﻿' + csv);

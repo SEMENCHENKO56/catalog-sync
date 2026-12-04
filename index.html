@@ -54,6 +54,9 @@
   .pager input { width:76px; padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:var(--card); text-align:center; }
   .star { border:none; background:none; padding:0 4px 0 0; font-size:20px; line-height:1; cursor:pointer; color:var(--mut); vertical-align:-2px; }
   .star.on { color:var(--star); }
+  .fx { font-size:12px; color:var(--mut); white-space:normal; max-width:420px; margin-left:auto; }
+  .fx b { color:var(--fg); }
+  .fx .ok { color:var(--ok); }
   .sc { font-size:12px; color:var(--mut); }
   .sc b { color:var(--acc); }
   .warn { color:#b25a00; }
@@ -129,6 +132,11 @@
           <div><label for="smin">Бал від (0–10)</label><input type="number" id="smin" name="smin" min="0" max="10" step="1" placeholder="будь-який"></div>
           <div><label for="customs">Митниця</label><select id="customs" name="customs"><option value="">будь-яка</option><option value="1">без дозволів</option><option value="2">без особливостей</option></select></div>
         </div>
+        <div class="pair">
+          <div><label for="omin">Замовлень від</label><input type="number" id="omin" name="omin" min="0" step="10" placeholder="будь-скільки"></div>
+          <div><label for="country">Країна</label><select id="country" name="country"><option value="">будь-яка</option><option value="Китай">Китай</option><option value="Україн">Україна</option><option value="Польщ">Польща</option><option value="Німеччин">Німеччина</option><option value="Туреччин">Туреччина</option></select></div>
+        </div>
+        <label class="check"><input type="checkbox" name="ws" value="1"> є оптова ціна</label>
         <label class="check"><input type="checkbox" name="shelf2" value="1"> зберігається без обмежень</label>
         <label class="check"><input type="checkbox" name="ltv2" value="1"> купують регулярно</label>
         <label class="check"><input type="checkbox" name="multi2" value="1"> беруть по кілька</label>
@@ -146,10 +154,10 @@
   </aside>
   <main>
     <div id="calcinfo" hidden>
-      <p class="legend"><b>Як рахується бал.</b> Кожна підкатегорія має п'ять оцінок від 0 до 2: зберігання, митниця, повторна покупка, «беруть по кілька», націнка. Бал — їхня сума (до 10). У рядку товару вони йдуть у цьому ж порядку, напр. <b>2·2·2·2·1</b>. Оцінки експертні, а не виміряні; «митниця» — прапорець ризику, не висновок брокера.</p>
+      <p class="legend"><b>Як рахується бал.</b> Кожна підкатегорія має п'ять оцінок від 0 до 2: зберігання, митниця, повторна покупка, «беруть по кілька», націнка. Бал — їхня сума (до 10). У рядку товару вони йдуть у цьому ж порядку, напр. <b>2·2·2·2·1</b>. Оцінки експертні, а не виміряні; «митниця» — прапорець ризику, не висновок брокера. <b>Замовлення</b>, оптові ціни, країна й виробник — це вже дані з картки товару на Prom.</p>
       <details id="leafbox" open>
         <summary>Підкатегорії за балом <span id="leafcount"></span></summary>
-        <div class="w"><table id="leaftable"><thead><tr><th>Підкатегорія</th><th class="n">Бал</th><th class="n" title="зберігання · митниця · повторна покупка · беруть по кілька · націнка">З·М·П·К·Н</th><th class="n">Товарів</th><th class="n">Сер. ₴/г</th><th>Примітка до митниці</th></tr></thead><tbody></tbody></table></div>
+        <div class="w"><table id="leaftable"><thead><tr><th>Підкатегорія</th><th class="n">Бал</th><th class="n" title="зберігання · митниця · повторна покупка · беруть по кілька · націнка">З·М·П·К·Н</th><th class="n">Товарів</th><th class="n" title="сума замовлень по товарах, для яких її вже дозібрано">Замовлень</th><th class="n">Сер. ₴/г</th><th>Примітка до митниці</th></tr></thead><tbody></tbody></table></div>
       </details>
     </div>
     <div class="bar">
@@ -161,6 +169,8 @@
         <option value="price_desc">спершу дорожчі</option>
         <option value="name">за назвою</option>
         <option value="score">спершу з вищим балом</option>
+        <option value="orders">спершу з більшою кількістю замовлень</option>
+        <option value="turnover">спершу з більшим виторгом (замовлення × ціна)</option>
         <option value="coef">спершу з вищим коефіцієнтом (₴ за грам)</option>
         <option value="weight">спершу легші</option>
       </select>
@@ -263,6 +273,7 @@ async function search() {
         <div class="rate">★ ${r.rating} <span>· ${fmt(r.reviews)} відг.</span></div>
         ${r.weight_g ? `<div class="wt"><b class="${r.coef >= 2.5 ? 'good' : ''}">${money(r.coef)} ₴/г</b> · ${r.weight_src === 'model' ? '≈ ' : ''}${fmtW(r.weight_g)} · доставка ${money(r.delivery)} ₴</div>` : ''}
         ${r.score != null && (BASE === 'calc' || BASE === 'consumables') ? `<div class="sc" title="зберігання · митниця · повторна покупка · беруть по кілька · націнка (кожна 0–2)"><b>Бал ${r.score}/10</b> · ${r.shelf}·${r.customs}·${r.ltv}·${r.multi}·${r.markup}${r.score_note ? ` · <span class="warn">${esc(r.score_note)}</span>` : ''}</div>` : ''}
+        ${r.orders != null ? `<div class="fx"><b>${fmt(r.orders)}</b> замовл.${r.ws_price ? ` · опт від ${fmt(r.ws_qty)} шт: ${money(r.ws_price)} ₴` : ''}${r.country ? ' · ' + esc(r.country) : ''}${r.manufacturer ? ' · ' + esc(r.manufacturer) : ''}${r.op_repeat ? ' · <span class="ok">у відгуках: беруть повторно</span>' : ''}${r.op_multi ? ' · <span class="ok">беруть по кілька</span>' : ''}</div>` : ''}
         <div class="avail">${esc(r.presence)}</div>
       </div>
     </div>`).join('') : '<div class="empty">Нічого не знайдено. Спробуйте послабити фільтри.</div>';
@@ -275,6 +286,7 @@ async function stats() {
   const total = s.queue.length, left = s.queue.filter(q => q.pending > 0);
   let t = `У базі ${fmt(s.products)} товарів, переглянуто ${fmt(s.seen)}.`;
   if (total) t += left.length ? ` Збір триває: пройдено ${total - left.length} з ${total} розділів.` : ` Усі ${total} розділів пройдено.`;
+  if (s.facts && (BASE === 'calc' || BASE === 'consumables')) t += ` Замовлення й оптові ціни дозібрано для ${fmt(s.facts)} товарів.`;
   if (s.cloud) t += s.syncing ? ' Оновлюю з GitHub…' : (s.lastSync ? ` Оновлено з GitHub: ${s.lastSync}.` : '');
   else if (s.updated) t += ` Оновлено: ${s.updated}.`;
   $('stats').textContent = t;
@@ -292,7 +304,7 @@ async function loadLeafs() {
   leafRows = rows;
   $('leafcount').textContent = `(${rows.length})`;
   const cur = $('leaf').value;
-  $('leaftable').tBodies[0].innerHTML = rows.map((r, i) => `<tr data-i="${i}"${r.leaf === cur ? ' class="on"' : ''}><td>${esc(r.leaf)}<div class="sub">${esc(r.cat2)}</div></td><td class="n"><b>${r.score}</b></td><td class="n">${r.shelf}·${r.customs}·${r.ltv}·${r.multi}·${r.markup}</td><td class="n">${fmt(r.n)}</td><td class="n">${r.coef != null ? money(r.coef) : '—'}</td><td>${esc(r.score_note || '')}</td></tr>`).join('');
+  $('leaftable').tBodies[0].innerHTML = rows.map((r, i) => `<tr data-i="${i}"${r.leaf === cur ? ' class="on"' : ''}><td>${esc(r.leaf)}<div class="sub">${esc(r.cat2)}</div></td><td class="n"><b>${r.score}</b></td><td class="n">${r.shelf}·${r.customs}·${r.ltv}·${r.multi}·${r.markup}</td><td class="n">${fmt(r.n)}</td><td class="n">${r.known ? fmt(r.orders) : '—'}</td><td class="n">${r.coef != null ? money(r.coef) : '—'}</td><td>${esc(r.score_note || '')}</td></tr>`).join('');
 }
 $('leaftable').addEventListener('click', e => {
   const tr = e.target.closest('tbody tr'); if (!tr) return;
